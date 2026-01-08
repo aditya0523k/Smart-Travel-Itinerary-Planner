@@ -17,36 +17,23 @@ Supabase (PostgreSQL + Auth)
 ### 1. Frontend Setup
 
 ```bash
-# Install frontend dependencies
+
 npm install
 
-# Create frontend .env file
 cp .env.example .env
 
-# Edit .env and add your configuration:
-# VITE_API_URL=http://localhost:3000
-# VITE_SUPABASE_URL=your_supabase_url
-# VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
-```
 
-### 2. Backend Setup
 
 ```bash
-# Navigate to server directory
+
 cd server
 
-# Install backend dependencies
 npm install
 
 # Create backend .env file
 cp .env.example .env
 
-# Edit server/.env and add your configuration:
-# PORT=3000
-# NODE_ENV=development
-# SUPABASE_URL=your_supabase_url
-# SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
-# FRONTEND_URL=http://localhost:8080
+
 ```
 
 ### 3. Running the Application

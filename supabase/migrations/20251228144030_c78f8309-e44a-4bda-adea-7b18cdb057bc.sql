@@ -34,7 +34,6 @@ CREATE TABLE public.itineraries (
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
--- Create activities table for itinerary activities
 CREATE TABLE public.activities (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   itinerary_id UUID REFERENCES public.itineraries(id) ON DELETE CASCADE NOT NULL,

@@ -1,24 +1,48 @@
 import { Router, Request, Response } from 'express';
-import bcrypt from 'bcrypt';
+import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { randomUUID } from 'crypto';
 import { pool } from '../config/database';
 import { AppError } from '../middleware/errorHandler';
-import { randomUUID } from 'crypto';
 
 const router = Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
-const JWT_EXPIRES_IN = '7d';
 
-// Helper to generate JWT token
-const generateToken = (user: any) => {
-  return jwt.sign(
+/* ================== ENV VALIDATION ================== */
+if (!process.env.JWT_SECRET) {
+  throw new Error('JWT_SECRET is not defined');
+}
+
+const JWT_SECRET = process.env.JWT_SECRET;
+
+/* ================== TOKEN CONFIG ================== */
+const ACCESS_TOKEN_EXPIRES_IN = '15m';
+const REFRESH_TOKEN_EXPIRES_IN = '7d';
+
+/* ================== HELPERS ================== */
+const generateAccessToken = (user: any) =>
+  jwt.sign(
     { id: user.id, email: user.email, role: user.role },
     JWT_SECRET,
-    { expiresIn: JWT_EXPIRES_IN }
+    { expiresIn: ACCESS_TOKEN_EXPIRES_IN }
   );
-};
 
-// Sign Up
+const generateRefreshToken = (user: any) =>
+  jwt.sign(
+    { id: user.id, type: 'refresh' },
+    JWT_SECRET,
+    { expiresIn: REFRESH_TOKEN_EXPIRES_IN }
+  );
+
+const sanitizeUser = (user: any) => ({
+  id: user.id,
+  email: user.email,
+  user_metadata: {
+    full_name: user.name,
+    role: user.role,
+  },
+});
+
+/* ================== SIGN UP ================== */
 router.post('/signup', async (req: Request, res: Response) => {
   const { email, password, fullName, role } = req.body;
 
@@ -26,51 +50,46 @@ router.post('/signup', async (req: Request, res: Response) => {
     throw new AppError('Email, password, and full name are required', 400);
   }
 
+  if (password.length < 8) {
+    throw new AppError('Password must be at least 8 characters', 400);
+  }
+
+  const allowedRoles = ['traveler', 'planner'];
+  const safeRole = allowedRoles.includes(role) ? role : 'traveler';
+
   const connection = await pool.getConnection();
 
   try {
-    // Check if user already exists
     const [existing]: any = await connection.query(
       'SELECT id FROM users WHERE email = ?',
       [email]
     );
 
     if (existing.length > 0) {
-      throw new AppError('User with this email already exists', 400);
+      throw new AppError('User already exists', 409);
     }
 
-    // Hash password
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await bcrypt.hash(password, 12);
     const userId = randomUUID();
 
-    // Insert new user
     await connection.query(
-      'INSERT INTO users (id, name, email, password, role, contact_info) VALUES (?, ?, ?, ?, ?, ?)',
-      [userId, fullName, email, hashedPassword, role || 'traveler', email]
+      `INSERT INTO users (id, name, email, password, role)
+       VALUES (?, ?, ?, ?, ?)`,
+      [userId, fullName, email, hashedPassword, safeRole]
     );
 
-    // Get created user
-    const [users]: any = await connection.query(
-      'SELECT id, name, email, role, contact_info, created_at FROM users WHERE id = ?',
-      [userId]
-    );
+    const user = { id: userId, email, role: safeRole, name: fullName };
 
-    const user = users[0];
-    const token = generateToken(user);
+    const accessToken = generateAccessToken(user);
+    const refreshToken = generateRefreshToken(user);
 
     res.status(201).json({
-      user: {
-        id: user.id,
-        email: user.email,
-        user_metadata: {
-          full_name: user.name,
-          role: user.role,
-        },
-      },
+      user: sanitizeUser(user),
       session: {
-        access_token: token,
-        refresh_token: token,
-        expires_in: 604800,
+        access_token: accessToken,
+        refresh_token: refreshToken,
+        token_type: 'bearer',
+        expires_in: 900,
       },
     });
   } finally {
@@ -78,7 +97,7 @@ router.post('/signup', async (req: Request, res: Response) => {
   }
 });
 
-// Sign In
+/* ================== SIGN IN ================== */
 router.post('/signin', async (req: Request, res: Response) => {
   const { email, password } = req.body;
 
@@ -95,32 +114,26 @@ router.post('/signin', async (req: Request, res: Response) => {
     );
 
     if (users.length === 0) {
-      throw new AppError('Invalid email or password', 401);
+      throw new AppError('Invalid credentials', 401);
     }
 
     const user = users[0];
+    const valid = await bcrypt.compare(password, user.password);
 
-    // Verify password
-    const isValidPassword = await bcrypt.compare(password, user.password);
-    if (!isValidPassword) {
-      throw new AppError('Invalid email or password', 401);
+    if (!valid) {
+      throw new AppError('Invalid credentials', 401);
     }
 
-    const token = generateToken(user);
+    const accessToken = generateAccessToken(user);
+    const refreshToken = generateRefreshToken(user);
 
-    res.json({
-      user: {
-        id: user.id,
-        email: user.email,
-        user_metadata: {
-          full_name: user.name,
-          role: user.role,
-        },
-      },
+    res.status(200).json({
+      user: sanitizeUser(user),
       session: {
-        access_token: token,
-        refresh_token: token,
-        expires_in: 604800,
+        access_token: accessToken,
+        refresh_token: refreshToken,
+        token_type: 'bearer',
+        expires_in: 900,
       },
     });
   } finally {
@@ -128,28 +141,25 @@ router.post('/signin', async (req: Request, res: Response) => {
   }
 });
 
-// Sign Out
-router.post('/signout', async (req: Request, res: Response) => {
-  res.json({ message: 'Signed out successfully' });
-});
+/* ================== REFRESH TOKEN ================== */
+router.post('/refresh', async (req: Request, res: Response) => {
+  const { refresh_token } = req.body;
 
-// Get Current User
-router.get('/user', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    throw new AppError('No authorization token provided', 401);
+  if (!refresh_token) {
+    throw new AppError('Refresh token required', 400);
   }
 
-  const token = authHeader.substring(7);
-
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as any;
+    const decoded = jwt.verify(refresh_token, JWT_SECRET) as any;
+
+    if (decoded.type !== 'refresh') {
+      throw new AppError('Invalid refresh token', 401);
+    }
 
     const connection = await pool.getConnection();
     try {
       const [users]: any = await connection.query(
-        'SELECT id, name, email, role, contact_info, created_at FROM users WHERE id = ?',
+        'SELECT id, name, email, role FROM users WHERE id = ?',
         [decoded.id]
       );
 
@@ -158,37 +168,31 @@ router.get('/user', async (req: Request, res: Response) => {
       }
 
       const user = users[0];
+      const newAccessToken = generateAccessToken(user);
 
       res.json({
-        user: {
-          id: user.id,
-          email: user.email,
-          user_metadata: {
-            full_name: user.name,
-            role: user.role,
-          },
-        },
+        access_token: newAccessToken,
+        token_type: 'bearer',
+        expires_in: 900,
       });
     } finally {
       connection.release();
     }
-  } catch (error) {
-    throw new AppError('Invalid or expired token', 401);
+  } catch {
+    throw new AppError('Invalid or expired refresh token', 401);
   }
 });
 
-// Get Session
-router.get('/session', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
+/* ================== CURRENT USER ================== */
+router.get('/user', async (req: Request, res: Response) => {
+  const auth = req.headers.authorization;
 
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.json({ session: null });
-    return;
+  if (!auth?.startsWith('Bearer ')) {
+    throw new AppError('Unauthorized', 401);
   }
 
-  const token = authHeader.substring(7);
-
   try {
+    const token = auth.substring(7);
     const decoded = jwt.verify(token, JWT_SECRET) as any;
 
     const connection = await pool.getConnection();
@@ -199,31 +203,21 @@ router.get('/session', async (req: Request, res: Response) => {
       );
 
       if (users.length === 0) {
-        res.json({ session: null });
-        return;
+        throw new AppError('User not found', 404);
       }
 
-      const user = users[0];
-
-      res.json({
-        session: {
-          access_token: token,
-          user: {
-            id: user.id,
-            email: user.email,
-            user_metadata: {
-              full_name: user.name,
-              role: user.role,
-            },
-          },
-        },
-      });
+      res.json({ user: sanitizeUser(users[0]) });
     } finally {
       connection.release();
     }
-  } catch (error) {
-    res.json({ session: null });
+  } catch {
+    throw new AppError('Invalid or expired token', 401);
   }
+});
+
+router.post('/signout', (_req: Request, res: Response) => {
+
+  res.json({ message: 'Signed out successfully' });
 });
 
 export default router;
